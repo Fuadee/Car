@@ -5,9 +5,18 @@ import { notifyManagerEarlyReturn } from "../line/early-return-notifications";
 import type { EarlyReturnRequest } from "./types";
 
 export async function listEarlyReturns() {
-  const response = await supabaseAdminRequest("vehicle_early_return_requests?select=*&order=requested_at.desc");
-  if (!response.ok) throw new Error("RETURN_READ_FAILED");
-  const rows = await response.json() as EarlyReturnRequest[];
+  const rows: EarlyReturnRequest[] = [];
+  const params = new URLSearchParams({ select: "*", order: "requested_at.desc,id.desc", limit: "200" });
+  while (true) {
+    const response = await supabaseAdminRequest(`vehicle_early_return_requests?${params}`);
+    if (!response.ok) throw new Error("RETURN_READ_FAILED");
+    const page = await response.json() as EarlyReturnRequest[];
+    const last = page.at(-1);
+    if (!last) break;
+    rows.push(...page);
+    // Both fields are immutable, so a review or a new request cannot shift this cursor.
+    params.set("or", `(requested_at.lt.${last.requested_at},and(requested_at.eq.${last.requested_at},id.lt.${last.id}))`);
+  }
   const bookings = new Map(await Promise.all([...new Set(rows.map(r => r.booking_id))].map(async id => [id, await getBookingById(id)] as const)));
   const vehicleIds = [...new Set([...bookings.values()].flatMap(b => b ? [b.vehicle_id] : []))];
   const vehicles = new Map(await Promise.all(vehicleIds.map(async id => [id, await getVehicleById(id)] as const)));

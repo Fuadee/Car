@@ -3,9 +3,89 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { BookingApp } from "../app/booking-app";
 import { CalendarMonth, type VehicleBooking } from "../app/calendar-month";
 import VehicleUsagePage from "../app/vehicle-usage/page";
+import type { EarlyReturnRequest } from "../lib/early-returns/types";
 
 afterEach(() => { cleanup(); vi.unstubAllGlobals(); window.history.replaceState({}, "", "/"); });
 const id = "00000000-0000-4000-8000-000000000001";
+
+function returnFixture(index: number, status: EarlyReturnRequest["status"]): EarlyReturnRequest {
+  const requestedAt = new Date(Date.UTC(2026, 10, 13, 6, 30 - index)).toISOString();
+  const decisionAt = new Date(Date.UTC(2026, 10, 13, 7, index)).toISOString();
+  const returnId = `early-return-${index}`;
+  return {
+    id: returnId, booking_id: returnId, status, requested_at: requestedAt, created_at: requestedAt, updated_at: decisionAt,
+    confirmed_at: status === "confirmed" ? decisionAt : null, rejected_at: status === "rejected" ? decisionAt : null,
+    reviewed_by: status === "pending" ? null : "หัวหน้า",
+    booking: {
+      id: returnId, purpose: `ภารกิจ ${index}`, name: "ผู้ทดสอบ", location: "สำนักงาน", status: "confirmed",
+      startAt: "2026-11-13T00:00:00Z", endAt: "2026-11-13T10:00:00Z", updatedAt: decisionAt,
+    },
+  };
+}
+
+describe("approver dashboard", () => {
+  it.each([0, 1, 5, 6, 26])("shows a collapsed history and can reach all %i reviewed returns", async count => {
+    const returns = Array.from({ length: count }, (_, index) => returnFixture(index, index % 2 ? "rejected" : "confirmed"));
+    vi.stubGlobal("fetch", vi.fn(async (url: string) => ({
+      ok: true,
+      json: async () => ({ requests: url === "/api/early-returns" ? [returnFixture(30, "pending"), ...returns] : [] }),
+    })));
+    const view = render(<VehicleUsagePage />);
+    const history = screen.getByRole("region", { name: "ประวัติแจ้งคืนรถก่อนกำหนด" });
+    await within(history).findByText(`${count} รายการ`);
+    const toggle = within(history).getByRole("button", { name: /ประวัติแจ้งคืนรถก่อนกำหนด/ });
+    const ids = () => within(history).queryAllByRole("article").map(card => card.id);
+    const expected = returns.toReversed().map(request => `return-${request.id}`);
+    expect(toggle.getAttribute("aria-expanded")).toBe("false");
+    expect(ids()).toEqual([]);
+
+    fireEvent.click(toggle);
+    expect(toggle.getAttribute("aria-expanded")).toBe("true");
+    expect(ids()).toEqual(expected.slice(0, 5));
+    if (count === 0) expect(within(history).getByText("ยังไม่มีประวัติแจ้งคืนรถก่อนกำหนด")).toBeTruthy();
+    if (count >= 5) {
+      expect(within(history).getAllByText("ยืนยันคืนรถแล้ว").length).toBeGreaterThan(0);
+      expect(within(history).getAllByText("ไม่ยืนยันคืนรถ").length).toBeGreaterThan(0);
+    }
+    if (count > 5) {
+      fireEvent.click(within(history).getByRole("button", { name: "ดูประวัติทั้งหมด" }));
+      expect(document.activeElement?.id).toBe(expected[5]);
+      expect(ids()).toEqual(expected.slice(0, 20));
+      if (count > 20) fireEvent.click(within(history).getByRole("button", { name: "โหลดเพิ่ม" }));
+    }
+    expect(ids()).toEqual(expected);
+    expect(within(history).queryByRole("button", { name: /ดูประวัติทั้งหมด|โหลดเพิ่ม/ })).toBeNull();
+    fireEvent.click(toggle);
+    expect(ids()).toEqual([]);
+    fireEvent.click(toggle);
+    expect(ids()).toEqual(expected.slice(0, 5));
+    view.unmount();
+    render(<VehicleUsagePage />);
+    expect(screen.getByRole("button", { name: /ดูประวัติย้อนหลัง/ }).getAttribute("aria-expanded")).toBe("false");
+  });
+
+  it("places both actionable queues and their counts above both history sections", async () => {
+    const request = {
+      id, status: "pending", purpose: "ขอรถไปประชุม", name: "ผู้ทดสอบ", vehicleName: "รถยนต์ส่วนกลาง", destination: "สำนักงาน",
+      createdAt: "2026-11-12T00:00:00Z", startAt: "2026-11-13T00:00:00Z", endAt: "2026-11-13T10:00:00Z",
+    };
+    vi.stubGlobal("fetch", vi.fn(async (url: string) => ({
+      ok: true,
+      json: async () => ({ requests: url === "/api/early-returns" ? [returnFixture(30, "pending")] : url.endsWith("?status=history") ? [] : [request] }),
+    })));
+    render(<VehicleUsagePage />);
+    const approvals = screen.getByRole("region", { name: "คำขอรออนุมัติ" });
+    const pendingReturns = screen.getByRole("region", { name: "รอยืนยันคืนรถก่อนกำหนด" });
+    await within(approvals).findByRole("button", { name: "อนุมัติ" });
+    await within(pendingReturns).findByRole("button", { name: "ยืนยันคืนรถ" });
+    expect(within(approvals).getByText("1 รายการ")).toBeTruthy();
+    expect(within(pendingReturns).getByText("1 รายการ")).toBeTruthy();
+    expect(screen.getAllByRole("region")).toEqual([
+      approvals, pendingReturns, screen.getByRole("region", { name: "ประวัติแจ้งคืนรถก่อนกำหนด" }),
+      screen.getByRole("region", { name: "รายการที่ดำเนินการแล้ว" }),
+    ]);
+  });
+});
 describe("early return integrated UI", () => {
   it("keeps the active Home action above booking when browsing a different calendar month", async () => {
     const now = Date.now();

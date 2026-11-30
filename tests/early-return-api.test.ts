@@ -6,7 +6,7 @@ const mocks = vi.hoisted(() => ({ db: vi.fn(), booking: vi.fn(), push: vi.fn() }
 vi.mock("../lib/supabase/admin", () => ({ supabaseAdminRequest: mocks.db }));
 vi.mock("../lib/bookings/queries", async original => ({ ...await original<typeof import("../lib/bookings/queries")>(), getBookingById: mocks.booking }));
 vi.mock("../lib/line/client", () => ({ sendLinePushMessage: mocks.push }));
-import { requestEarlyReturn } from "../lib/early-returns/service";
+import { listEarlyReturns, requestEarlyReturn } from "../lib/early-returns/service";
 import { POST as review } from "../app/api/early-returns/[id]/[action]/route";
 import { POST as create } from "../app/api/early-returns/route";
 import { checkBookingConflict } from "../lib/bookings/queries";
@@ -21,6 +21,15 @@ beforeEach(() => {
   mocks.push.mockResolvedValue(true);
 });
 describe("early return server flow", () => {
+  it("reads through capped history pages, including a tie in request timestamps", async () => {
+    const newest = { ...pending, id: "00000000-0000-4000-8000-000000000002", status: "rejected" };
+    mocks.booking.mockResolvedValue(undefined);
+    mocks.db.mockResolvedValueOnce(response([newest])).mockResolvedValueOnce(response([pending])).mockResolvedValueOnce(response([]));
+    expect(await listEarlyReturns()).toEqual([newest, pending]);
+    const nextPage = new URLSearchParams(mocks.db.mock.calls[1][0].split("?")[1]);
+    expect(nextPage.get("order")).toBe("requested_at.desc,id.desc");
+    expect(nextPage.get("or")).toBe(`(requested_at.lt.${newest.requested_at},and(requested_at.eq.${newest.requested_at},id.lt.${newest.id}))`);
+  });
   it("pushes only once for the creator, uses the manager recipient and return deep link, and keeps pending", async () => {
     mocks.db.mockResolvedValueOnce(response({ request: pending, created: true })).mockResolvedValueOnce(response({ request: pending, created: false }));
     expect(await requestEarlyReturn(id)).toMatchObject({ ok: true, data: { status: "pending" } });
